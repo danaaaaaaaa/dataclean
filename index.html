@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>PDF-Schutz entfernen</title>
+<style>
+  :root { --akzent:#2563eb; --ok:#15803d; --fehler:#b91c1c; --rand:#d1d5db; --grau:#6b7280; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,system-ui,Segoe UI,sans-serif; margin:0; background:#f3f4f6; color:#111827; }
+  main { max-width:640px; margin:0 auto; padding:20px 16px 40px; }
+  h1 { font-size:1.4rem; margin:0 0 4px; }
+  p.info { color:var(--grau); margin:0 0 16px; font-size:.95rem; }
+  #ablage { border:2px dashed var(--rand); background:#fff; border-radius:12px; padding:32px 16px;
+            text-align:center; cursor:pointer; }
+  #ablage.aktiv { border-color:var(--akzent); background:#eff6ff; }
+  #ablage strong { display:block; margin-bottom:4px; }
+  #ablage span { color:var(--grau); font-size:.9rem; }
+  .passwort { margin-top:12px; font-size:.9rem; }
+  .passwort input { width:100%; padding:10px; border:1px solid var(--rand); border-radius:8px; font-size:1rem; margin-top:4px; }
+  ul { list-style:none; padding:0; margin:16px 0 0; }
+  li { background:#fff; border:1px solid var(--rand); border-radius:10px; padding:12px; margin-bottom:8px;
+       display:flex; align-items:center; gap:10px; }
+  .name { flex:1; min-width:0; }
+  .name b { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+  .status { font-size:.85rem; color:var(--grau); }
+  .status.ok { color:var(--ok); } .status.fehler { color:var(--fehler); }
+  button { background:var(--akzent); color:#fff; border:0; border-radius:8px; padding:10px 14px; font-size:.95rem; cursor:pointer; }
+  button.zweit { background:#fff; color:var(--akzent); border:1px solid var(--akzent); width:100%; margin-top:8px; }
+  .hinweis { margin-top:24px; font-size:.8rem; color:var(--grau); }
+</style>
+</head>
+<body>
+<main>
+  <h1>PDF-Schutz entfernen</h1>
+  <p class="info">Entfernt Beschränkungen wie „Drucken nicht erlaubt“, Kopieren oder Bearbeiten.
+     Alles läuft lokal im Browser – es werden keine Daten übertragen oder an Dritte weitergegeben.</p>
+
+  <!-- Ablagefläche: Klick oder Drag & Drop -->
+  <div id="ablage" tabindex="0">
+    <strong>PDF-Dateien hier ablegen oder antippen</strong>
+    <span>Mehrere Dateien gleichzeitig möglich</span>
+  </div>
+  <input id="dateiwahl" type="file" accept="application/pdf,.pdf" multiple hidden>
+
+  <label class="passwort">Passwort (nur nötig, wenn sich die Datei nicht öffnen lässt)
+    <input id="passwort" type="password" autocomplete="off" placeholder="optional">
+  </label>
+
+  <ul id="liste"></ul>
+  <button id="alleLaden" class="zweit" hidden>Alle entsperrten PDFs herunterladen</button>
+
+  <p class="hinweis">Bitte nur für eigene Dokumente oder Dateien verwenden, bei denen du dazu berechtigt bist.
+     Technik: QPDF (WebAssembly).</p>
+</main>
+
+<script src="qpdf.js"></script>
+<script>
+"use strict";
+
+/**
+ * Kapselt QPDF (WebAssembly). Entfernt die Verschlüsselung samt
+ * Berechtigungs-Flags (Drucken, Kopieren, Bearbeiten ...).
+ */
+class PdfEntsperrer {
+  constructor(wasmUrl) { this.wasmUrl = wasmUrl; }
+
+  /** Entsperrt ein PDF. Gibt { daten, warnung } zurück oder wirft einen Error mit lesbarem Text. */
+  async entsperren(bytes, passwort = "") {
+    const meldungen = [];
+    // Pro Datei eine frische QPDF-Instanz: sauberes virtuelles Dateisystem
+    const qpdf = await Module({
+      locateFile: () => this.wasmUrl,
+      print:    t => meldungen.push(t),
+      printErr: t => meldungen.push(t),
+    });
+    qpdf.FS.writeFile("/eingang.pdf", bytes);
+
+    const args = ["--decrypt"];
+    if (passwort) args.push("--password=" + passwort);
+    args.push("/eingang.pdf", "/ausgang.pdf");
+
+    let code;
+    try { code = qpdf.callMain(args); }
+    catch (e) { code = (e && e.status !== undefined) ? e.status : 2; }
+
+    // 0 = ok, 3 = ok mit Warnungen, 2 = Fehler
+    if (code === 2) throw new Error(this._fehlertext(meldungen.join(" ")));
+    return { daten: qpdf.FS.readFile("/ausgang.pdf"), warnung: code === 3 };
+  }
+
+  _fehlertext(roh) {
+    if (/password/i.test(roh)) return "Passwort erforderlich oder falsch (zum Öffnen der Datei).";
+    return "Datei konnte nicht verarbeitet werden – evtl. beschädigt.";
+  }
+}
+
+/** Ein Eintrag in der Ergebnisliste (Dateiname, Status, Download-Button). */
+class ListenEintrag {
+  constructor(dateiname) {
+    this.dateiname = dateiname;
+    this.blobUrl = null;
+    this.element = document.createElement("li");
+    this.element.innerHTML = '<div class="name"><b></b><span class="status"></span></div>';
+    this.element.querySelector("b").textContent = dateiname;
+    this.statusEl = this.element.querySelector(".status");
+    this.setStatus("Wird verarbeitet …");
+  }
+
+  setStatus(text, klasse = "") {
+    this.statusEl.textContent = text;
+    this.statusEl.className = "status " + klasse;
+  }
+
+  /** Markiert als fertig und zeigt den Download-Button. */
+  fertig(daten, warnung) {
+    const blob = new Blob([daten], { type: "application/pdf" });
+    this.blobUrl = URL.createObjectURL(blob);
+    this.ausgabename = this.dateiname.replace(/\.pdf$/i, "") + "_entsperrt.pdf";
+    this.setStatus(warnung ? "Entsperrt (mit Hinweisen)" : "Schutz entfernt", "ok");
+    const knopf = document.createElement("button");
+    knopf.textContent = "Laden";
+    knopf.onclick = () => this.herunterladen();
+    this.element.appendChild(knopf);
+  }
+
+  fehler(text) { this.setStatus(text, "fehler"); }
+
+  herunterladen() {
+    if (!this.blobUrl) return;
+    const a = document.createElement("a");
+    a.href = this.blobUrl; a.download = this.ausgabename;
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+}
+
+/** Steuert die Oberfläche und verbindet Auswahl, Entsperrer und Liste. */
+class App {
+  constructor() {
+    this.entsperrer = new PdfEntsperrer("qpdf.wasm");
+    this.eintraege = [];
+    this.ablage = document.getElementById("ablage");
+    this.dateiwahl = document.getElementById("dateiwahl");
+    this.liste = document.getElementById("liste");
+    this.passwort = document.getElementById("passwort");
+    this.alleKnopf = document.getElementById("alleLaden");
+    this._ereignisseBinden();
+  }
+
+  _ereignisseBinden() {
+    this.ablage.onclick = () => this.dateiwahl.click();
+    this.dateiwahl.onchange = () => { this.verarbeiten([...this.dateiwahl.files]); this.dateiwahl.value = ""; };
+    this.ablage.ondragover = e => { e.preventDefault(); this.ablage.classList.add("aktiv"); };
+    this.ablage.ondragleave = () => this.ablage.classList.remove("aktiv");
+    this.ablage.ondrop = e => {
+      e.preventDefault(); this.ablage.classList.remove("aktiv");
+      this.verarbeiten([...e.dataTransfer.files]);
+    };
+    this.alleKnopf.onclick = () => this.eintraege.filter(x => x.blobUrl).forEach((x, i) =>
+      setTimeout(() => x.herunterladen(), i * 400)); // leicht versetzt, damit der Browser alle zulässt
+  }
+
+  /** Verarbeitet alle gewählten Dateien nacheinander automatisch. */
+  async verarbeiten(dateien) {
+    for (const datei of dateien) {
+      const eintrag = new ListenEintrag(datei.name);
+      this.eintraege.push(eintrag);
+      this.liste.prepend(eintrag.element);
+      if (!/\.pdf$/i.test(datei.name)) { eintrag.fehler("Keine PDF-Datei."); continue; }
+      try {
+        const bytes = new Uint8Array(await datei.arrayBuffer());
+        const { daten, warnung } = await this.entsperrer.entsperren(bytes, this.passwort.value);
+        eintrag.fertig(daten, warnung);
+      } catch (e) {
+        eintrag.fehler(e.message);
+      }
+    }
+    this.alleKnopf.hidden = this.eintraege.filter(x => x.blobUrl).length < 2;
+  }
+}
+
+new App();
+</script>
+</body>
+</html>
