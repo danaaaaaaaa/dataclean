@@ -82,18 +82,23 @@ class PdfEntsperrer {
     if (passwort) args.push("--password=" + passwort);
     args.push("/eingang.pdf", "/ausgang.pdf");
 
-    let code;
+    let code, ausnahme = "";
     try { code = qpdf.callMain(args); }
-    catch (e) { code = (e && e.status !== undefined) ? e.status : 2; }
+    catch (e) { code = (e && e.status !== undefined) ? e.status : 2; ausnahme = String((e && e.message) || e); }
 
-    // 0 = ok, 3 = ok mit Warnungen, 2 = Fehler
-    if (code === 2) throw new Error(this._fehlertext(meldungen.join(" ")));
-    return { daten: qpdf.FS.readFile("/ausgang.pdf"), warnung: code === 3 };
+    // Entscheidend ist, ob die Ausgabedatei existiert (code 0 = ok, 3 = ok mit Warnungen, 2 = Fehler)
+    let daten = null;
+    try { daten = qpdf.FS.readFile("/ausgang.pdf"); } catch (e) { /* keine Ausgabe */ }
+    if (!daten || daten.length === 0) {
+      throw new Error(this._fehlertext(meldungen.join(" ") + " " + ausnahme));
+    }
+    return { daten, warnung: code !== 0 };
   }
 
   _fehlertext(roh) {
     if (/password/i.test(roh)) return "Passwort erforderlich oder falsch (zum Öffnen der Datei).";
-    return "Datei konnte nicht verarbeitet werden – evtl. beschädigt.";
+    // Technische Meldung von QPDF mit anzeigen, damit sich die Ursache eingrenzen lässt
+    return "Datei konnte nicht verarbeitet werden. Details: " + (roh.trim().slice(0, 300) || "keine Meldung");
   }
 }
 
