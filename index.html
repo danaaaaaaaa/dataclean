@@ -70,12 +70,18 @@ class PdfEntsperrer {
   /** Entsperrt ein PDF. Gibt { daten, warnung } zurück oder wirft einen Error mit lesbarem Text. */
   async entsperren(bytes, passwort = "") {
     const meldungen = [];
+    // QPDF bindet console.log/error beim Start fest an sich: Hook schon vor der Modul-Erzeugung
+    // setzen, damit seine Meldungen als Fehlertext verfügbar sind (danach wird alles zurückgesetzt).
+    const orig = { log: console.log, warn: console.warn, error: console.error };
+    const fangen = (...a) => meldungen.push(a.join(" "));
+    console.log = console.warn = console.error = fangen;
     // Pro Datei eine frische QPDF-Instanz: sauberes virtuelles Dateisystem
-    const qpdf = await Module({
+    let qpdf;
+    try { qpdf = await Module({
       locateFile: () => this.wasmUrl,
       print:    t => meldungen.push(t),
       printErr: t => meldungen.push(t),
-    });
+    }); } catch (e) { Object.assign(console, orig); throw e; }
     qpdf.FS.writeFile("/eingang.pdf", bytes);
 
     const args = ["--decrypt"];
@@ -85,6 +91,7 @@ class PdfEntsperrer {
     let code, ausnahme = "";
     try { code = qpdf.callMain(args); }
     catch (e) { code = (e && e.status !== undefined) ? e.status : 2; ausnahme = String((e && e.message) || e); }
+    finally { Object.assign(console, orig); }
 
     // Entscheidend ist, ob die Ausgabedatei existiert (code 0 = ok, 3 = ok mit Warnungen, 2 = Fehler)
     let daten = null;
